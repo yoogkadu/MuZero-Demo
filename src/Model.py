@@ -276,58 +276,94 @@ if __name__=="__main__":
 lazy import torch
 lazy from torch import nn
 lazy from torch import Tensor
-
+lazy import torch.nn.functional as F
 device = torch.accelerator.current_accelerator() if torch.accelerator.is_available() else 'cpu'
 
-class ResNet(nn.Module):
-    def __init__(self, channels,num_resBlock,num_hidden,column,row,actionsize):
-        super().__init__()
-        self.startBlock=nn.Sequential(
-            nn.Conv2d(channels,num_hidden,kernel_size=3,padding=1),
-            nn.BatchNorm2d(num_hidden),
-            nn.ReLU()
-        )
-        self.backBone=nn.ModuleList([
-                ResBlock(num_hidden) for _ in range(num_resBlock)
-                ])
-        self.policyHead=nn.Sequential(
-            nn.Conv2d(num_hidden,32,kernel_size=3,padding=1),
-            nn.BatchNorm2d(32),
-            nn.ReLU(),
-            nn.Flatten(),
-            nn.Linear(32*column*row,actionsize)
-        )
-        self.valueHead=nn.Sequential(
-            nn.Conv2d(num_hidden,3,kernel_size=3,padding=1),
-            nn.BatchNorm2d(3),
-            nn.ReLU(),
-            nn.Flatten(),
-            
-            nn.Linear(3*column*row,1),
-            nn.Tanh()
-        )
-    
-    def forward(self,x):
-        x=self.startBlock(x)
-        for resBlock in self.backBone:
-            x=resBlock(x)
-        # print(3*self.game.row_count*self.game.column_count),
-        policy=self.policyHead(x)
-        value=self.valueHead(x)
-        return policy,value
         
-    
 class ResBlock(nn.Module):
     def __init__(self,hidden):
         super().__init__()
  
         self.seqential=nn.Sequential(
-            nn.Conv2d(hidden,hidden,kernel_size=3,padding=1),
+            nn.Conv2d(hidden,hidden,kernel_size=3,padding=1,bias=False),
             nn.BatchNorm2d(hidden),
             nn.ReLU(),
-            nn.Conv2d(hidden,hidden,kernel_size=3,padding=1),
+            nn.Conv2d(hidden,hidden,kernel_size=3,padding=1,bias=False), 
             nn.BatchNorm2d(hidden),
         )
 
     def forward(self,x:Tensor)->Tensor:
         return F.relu(x+self.seqential(x))
+
+    
+class RepresentationNetwork(nn.Module):
+    def __init__(self,inputChannels,hiddenChannels=64,resblocks=2,numFrames=2, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.seqFlow=nn.Sequential(
+            nn.Conv2d(inputChannels*numFrames,hiddenChannels, 3,2,1,bias=False),
+            nn.BatchNorm2d(hiddenChannels),
+            nn.ReLU()
+        )
+        self.resflow= nn.Sequential(*[ResBlock(hiddenChannels) for _ in range(resblocks)])
+
+    def forward(self,x: Tensor)->Tensor:
+        if x.ndim == 5:
+            b, t, c, h, w = x.shape
+            x = x.reshape(b, t * c, h, w)
+        assert (
+          t == self.numFrames
+           ), f"Expected {self.numFrames} frames, got {t}"
+        out = self.seqFlow(x)
+        out=self.resflow(out)
+        return out
+        
+
+class PredictionFunction(nn.Module):
+    def __init__(self,hiddenChannels=64,actionSize=3, downscalechannel=16,hiddenStateHeight=8,hiddenStateWidth=8,*args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.Seq = nn.Sequential(
+             nn.Conv2d(hiddenChannels,downscalechannel,1,1,bias=False),
+             nn.BatchNorm2d(downscalechannel),
+             nn.ReLU(),
+             nn.Flatten()
+        )
+        flattenval = downscalechannel*hiddenStateHeight*hiddenStateWidth
+        self.policyLinearLayer= nn.Linear(flattenval,actionSize)
+        self.valueLinearLayer = nn.Linear(flattenval,1)
+
+    def forward(self,x:Tensor)-> Tuple[Tensor,Tensor]:
+        out= self.Seq(x)
+        policy = self.policyLinearLayer(out)
+        value = self.valueLinearLayer(out)
+        return policy,value
+
+class DynamicFunction(nn.Module):
+    def __init__(self,hiddenChannels=64,actionSize=3,resblocks=2,hiddenStateHeight=8,hiddenStateWidth=8,downScaleChannels=16, *args, **kwargs):
+        super().__init__(*args,**kwargs)
+        self.numAction = actionSize
+        self.covIn = nn.Conv2d(hiddenChannels+actionSize, hiddenChannels,3,1,1,bias=False)
+        self.b1 = nn.BatchNorm2d(hiddenChannels)
+        self.resflow = nn.Sequential(
+            *[ResBlock(hiddenChannels) for _ in range(resblocks)]
+        )
+        self.rewardFlow = nn.Sequential(
+            nn.Conv2d(hiddenChannels,downScaleChannels,1,1,bias=False),
+            nn.BatchNorm2d(downScaleChannels),
+            nn.ReLU(),
+            nn.Flatten(),
+            nn.Linear(downScaleChannels*hiddenStateHeight*hiddenStateWidth,1)
+        )
+
+    def forward(self,hiddenState:Tensor,action:Tensor)-> Tuple[Tensor,Tensor]:
+        #action shape (B,int)
+        #Hidden state (B,64,6,6)
+        action = action.to(device=hiddenState.device, dtype=torch.long)
+        oneHotAction = F.one_hot(action,num_classes=self.numAction).to(dtype=hiddenState.dtype)
+        _, _, h, w = hiddenState.shape
+        planes = oneHotAction[:, :, None, None].expand(-1, -1, h, w)
+        combinedState = torch.cat([hiddenState, planes], dim=1)
+        out = self.b1(self.covIn(combinedState))
+        out=self.resflow(out)
+        reward = self.rewardFlow(out)
+        return out, reward
+    
