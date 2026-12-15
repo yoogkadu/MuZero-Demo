@@ -1,5 +1,5 @@
-from enum import Enum
 from collections import namedtuple
+from enum import Enum
 Point=namedtuple('Point',"x,y")
 
 class Direction(Enum):
@@ -11,16 +11,19 @@ class Direction(Enum):
         AICALL=6
 
 class Arguments(Enum):
-    C=0
-    num_searches=1
-    num_iteration=2
-    num_selfPlay_iterations=3
-    num_epochs=4
-    num_parallel_games=5
-    batch_size=6
-    temperature=7
-    dirichlet_epsilon=8
-    dirichlet_alpha=9
+    C = 1.25
+    num_searches = 50
+    num_iteration = 10
+    num_selfPlay_iterations = 500
+    num_epochs = 4
+    num_parallel_games = 100
+    batch_size = 128
+    temperature = 1.0
+    dirichlet_epsilon = 0.25
+    dirichlet_alpha = 0.3
+    cBaseConst = 19652
+    cIntialConst = 1.25
+    discount = 0.997
 
 class Flags(Enum):
     EmptyGround=0

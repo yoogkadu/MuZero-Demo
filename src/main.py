@@ -1,16 +1,27 @@
+import argparse
+
 import numpy as np
 import pygame
 
-from Controller import (
+from EnumClass import Colors, Flags, Objects
+from controller import (
     AiSnakeController,
     FruitsManager,
+    KEY_TO_DIRECTION,
+    OPPOSITE_DIRECTION,
     PlayerSnakeController,
     SPACESIZE,
     get_latest_model_path,
 )
-from EnumClass import Colors, Flags, Objects
-from Model import Arena
-from snakeview import View
+from game import TwoPlayerSnakeGame
+from model import Arena
+from model.mctsmodel import MuZero
+from model.networks import (
+    DynamicFunction,
+    PredictionFunction,
+    RepresentationFunction,
+)
+from view import View
 
 # Game hyperparameters
 ARENA_WIDTH = 16
@@ -178,5 +189,108 @@ def run_with_ai(
         )
 
 
+def run_with_muzero(
+    width: int = ARENA_WIDTH,
+    height: int = ARENA_HEIGHT,
+    space_size: int = CELL_SIZE,
+    checkpoint_dir: str = "src/checkpoint",
+    fps: int = FPS,
+    tick_speed: float = TICK_SPEED,
+):
+    """Run Human vs MuZero Snake using TwoPlayerSnakeGame, MuZero (MCTS), and View."""
+    if tick_speed <= 0:
+        raise ValueError("tick_speed must be positive")
+    import torch
+
+    pygame.init()
+    clock = pygame.time.Clock()
+    view = View(
+        width=width * space_size,
+        height=height * space_size + HUD_HEIGHT,
+        title="Human vs MuZero Snake",
+    )
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    rep_fn = RepresentationFunction(inputChannels=6, hiddenChannels=64, numFrames=2).to(device)
+    dyn_fn = DynamicFunction(hiddenChannels=64, actionSize=3).to(device)
+    pred_fn = PredictionFunction(hiddenChannels=64, actionSize=3).to(device)
+    muzero_agent = MuZero(
+        representationFunction=rep_fn,
+        dynamicFunction=dyn_fn,
+        predictionFunction=pred_fn,
+        actionSize=3,
+        device=device,
+    )
+
+    model_path = get_latest_model_path(checkpoint_dir)
+    if model_path:
+        print(f"Loading latest MuZero checkpoint: {model_path}")
+        muzero_agent.load_checkpoint(model_path)
+    else:
+        print(f"No checkpoint found in '{checkpoint_dir}'. MuZero will play with initial weights.")
+        rep_fn.eval()
+        dyn_fn.eval()
+        pred_fn.eval()
+
+    game = TwoPlayerSnakeGame(width=width, height=height)
+    pending_direction = game.human_snake.direction
+    human_best = 0
+    ai_best = 0
+
+    tick_interval = 1.0 / tick_speed
+    accumulator = 0.0
+
+    while True:
+        dt = min(clock.tick(fps) / 1000.0, MAX_DT)
+
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                pygame.quit()
+                return
+            if event.type == pygame.KEYDOWN and event.key in KEY_TO_DIRECTION:
+                new_dir = KEY_TO_DIRECTION[event.key]
+                if OPPOSITE_DIRECTION.get(game.human_snake.direction) != new_dir:
+                    pending_direction = new_dir
+
+        accumulator += dt
+        while accumulator >= tick_interval:
+            accumulator -= tick_interval
+
+            # Player 0 (Human) move
+            human_action = game.direction_to_action(pending_direction)
+            game.apply(human_action, player=0)
+
+            # Player 1 (MuZero AI) move if game is still active
+            if not game.terminal():
+                ai_action = muzero_agent.select_action(game, player=1, temperature=0.0)
+                game.apply(ai_action, player=1)
+
+            human_best = max(human_best, game.human_snake.score)
+            ai_best = max(ai_best, game.ai_snake.score)
+
+            if game.terminal():
+                game = TwoPlayerSnakeGame(width=width, height=height)
+                pending_direction = game.human_snake.direction
+
+        view.run(
+            game.arena.getMatrix(),
+            {"AI": game.ai_snake.score, "Human": game.human_snake.score},
+            {"AI Best": ai_best, "Human Best": human_best},
+        )
+
+
 if __name__ == "__main__":
-    run_single_player()
+    parser = argparse.ArgumentParser(description="Snake MuZero Launcher")
+    parser.add_argument(
+        "--mode",
+        choices=["muzero", "single", "ai"],
+        default="muzero",
+        help="Game mode to launch (default: muzero)",
+    )
+    args = parser.parse_args()
+    if args.mode == "single":
+        run_single_player()
+    elif args.mode == "ai":
+        run_with_ai()
+    else:
+        run_with_muzero()
