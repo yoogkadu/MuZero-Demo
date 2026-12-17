@@ -73,7 +73,7 @@ def main() -> None:
         + list(dynamic_fn.parameters())
         + list(prediction_fn.parameters())
     )
-    optimizer = torch.optim.Adam(params, lr=9e-5, weight_decay=1e-4)
+    optimizer = torch.optim.Adam(params, lr=2.5e-5, weight_decay=1e-4)
     # In MuZeroParallel.__init__:
     scheduler = torch.optim.lr_scheduler.MultiStepLR(
     optimizer,

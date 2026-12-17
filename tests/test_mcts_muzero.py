@@ -421,6 +421,40 @@ class TestMuZeroMCTSAndTraining(unittest.TestCase):
         self.assertEqual(int((matrix_after_reset == Objects.SNAKEAI_HEAD.value).sum()), 1)
         self.assertEqual(int((matrix_after_reset == Objects.SNAKEAI.value).sum()), 1)
 
+    def test_corrupted_replay_buffer_and_atomic_save(self) -> None:
+        import pickle
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            buf_path = os.path.join(tmpdir, "replay_buffer_latest_TwoPlayerSnakeGame.pkl")
+
+            # Empty (0-byte) file should not raise EOFError
+            with open(buf_path, "wb"):
+                pass
+            self.trainer.replay_buffer.append(TwoPlayerSnakeGame())
+            self.trainer._load_replay_buffer(buf_path)
+            self.assertEqual(len(self.trainer.replay_buffer), 0)
+
+            # Truncated pickle file should not raise EOFError
+            payload = pickle.dumps([TwoPlayerSnakeGame()])
+            with open(buf_path, "wb") as f:
+                f.write(payload[:-5])
+            self.trainer._load_replay_buffer(buf_path)
+            self.assertEqual(len(self.trainer.replay_buffer), 0)
+
+            # Valid save followed by failed save keeps previous valid file intact
+            self.trainer.replay_buffer.append(TwoPlayerSnakeGame())
+            self.trainer._save_replay_buffer(buf_path)
+            self.assertEqual(os.listdir(tmpdir), ["replay_buffer_latest_TwoPlayerSnakeGame.pkl"])
+
+            with patch("model.mctsmodel.pickle.dump", side_effect=RuntimeError("disk full")):
+                with self.assertRaises(RuntimeError):
+                    self.trainer._save_replay_buffer(buf_path)
+
+            self.assertEqual(os.listdir(tmpdir), ["replay_buffer_latest_TwoPlayerSnakeGame.pkl"])
+            self.trainer.replay_buffer.clear()
+            self.trainer._load_replay_buffer(buf_path)
+            self.assertEqual(len(self.trainer.replay_buffer), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

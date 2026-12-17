@@ -5,8 +5,9 @@ import math
 import os
 import pickle
 import random
+import tempfile
 from collections import deque, namedtuple
-from typing import TYPE_CHECKING, Any, Deque, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Deque, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import torch
@@ -44,11 +45,30 @@ def find_latest_checkpoint(
     candidates = [
         path
         for path in glob.glob(os.path.join(checkpoint_dir, "*.pt"))
-        if not os.path.basename(path).startswith(("optimizer_", "multicore_optimizer_"))
+        if not os.path.basename(path).startswith(
+            ("optimizer_", "multicore_optimizer_", ".tmp_")
+        )
     ]
     if not candidates:
         return None
     return max(candidates, key=os.path.getmtime)
+
+
+def _atomic_write(target_path: str, writer: Callable[[str], None]) -> None:
+    """Write ``target_path`` atomically via a temporary file in the same directory."""
+    abs_path = os.path.abspath(target_path)
+    target_dir = os.path.dirname(abs_path)
+    os.makedirs(target_dir, exist_ok=True)
+    _, ext = os.path.splitext(abs_path)
+    fd, tmp_path = tempfile.mkstemp(prefix=".tmp_", suffix=ext, dir=target_dir)
+    os.close(fd)
+    try:
+        writer(tmp_path)
+        os.replace(tmp_path, abs_path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
 
 
 def select_action_from_probs(
@@ -124,7 +144,7 @@ class Node:
 
         for child in self.children.values():
             childUcb = self.get_ucb(child,minMaxStat)
-            if best_ucb is None or childUcb>best_ucb :
+            if best_child is None or childUcb>best_ucb :
                 best_ucb=childUcb
                 best_child = child
 
@@ -663,15 +683,29 @@ class MuZeroParallel():
         )
 
     def _save_replay_buffer(self, buffer_path: str) -> None:
-        with open(buffer_path, "wb") as f:
-            pickle.dump(list(self.replay_buffer), f)
+        games = list(self.replay_buffer)
+
+        def _write_pickle(tmp_path: str) -> None:
+            with open(tmp_path, "wb") as f:
+                pickle.dump(games, f)
+
+        _atomic_write(buffer_path, _write_pickle)
 
     def _load_replay_buffer(self, buffer_path: str) -> None:
-        if os.path.isfile(buffer_path):
+        if not os.path.isfile(buffer_path):
+            return
+        try:
             with open(buffer_path, "rb") as f:
                 games = pickle.load(f)
+        except (EOFError, pickle.UnpicklingError, OSError) as exc:
+            print(
+                f"Warning: failed to load replay buffer from '{buffer_path}' "
+                f"({exc}); starting with an empty replay buffer."
+            )
             self.replay_buffer.clear()
-            self.replay_buffer.extend(games)
+            return
+        self.replay_buffer.clear()
+        self.replay_buffer.extend(games)
 
     def train(
         self,
@@ -926,17 +960,15 @@ class MuZeroParallel():
 
             self.scheduler.step()
 
-            torch.save(
-                {
-                    "iteration": iteration,
-                    "representation": self.representationFunction.state_dict(),
-                    "dynamics": self.dynamicFunction.state_dict(),
-                    "prediction": self.predictionFunction.state_dict(),
-                    "optimizer": self.optimizer.state_dict(),
-                    "scheduler": self.scheduler.state_dict(),
-                },
-                model_path,
-            )
+            checkpoint_payload = {
+                "iteration": iteration,
+                "representation": self.representationFunction.state_dict(),
+                "dynamics": self.dynamicFunction.state_dict(),
+                "prediction": self.predictionFunction.state_dict(),
+                "optimizer": self.optimizer.state_dict(),
+                "scheduler": self.scheduler.state_dict(),
+            }
+            _atomic_write(model_path, lambda tmp: torch.save(checkpoint_payload, tmp))
             self._save_replay_buffer(buffer_path)
             self._resumed_iteration = iteration + 1
             self._loaded_checkpoint_dir = abs_target_dir
