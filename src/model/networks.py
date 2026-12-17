@@ -61,7 +61,6 @@ class RepresentationFunction(nn.Module):
         if x.ndim == 5:
             b, t, c, h, w = x.shape
             x = x.reshape(b, t * c, h, w)
-            assert t <= self.numFrames, f"Expected {self.numFrames} >= {t}"
             if t<self.numFrames:
                 padding = torch.zeros(size=(b,(self.numFrames-t)*c,h,w),dtype=x.dtype,device=x.device)
                 x=torch.concat((padding,x),dim=1)
@@ -69,7 +68,7 @@ class RepresentationFunction(nn.Module):
             raise Exception(f'Expected 5d tensor of shape (B,T,C,H,W) got {x.ndim}')
         out = self.seqFlow(x)
         out = self.resflow(out)
-        return out
+        return _normalize_hidden_state(out)
 
 
 class PredictionFunction(nn.Module):
@@ -137,4 +136,13 @@ class DynamicFunction(nn.Module):
         out = F.relu(self.b1(self.covIn(combinedState)), inplace=True)
         out = self.resflow(out)
         reward = self.rewardFlow(out)
+        out = _normalize_hidden_state(out)
         return out, reward
+
+def _normalize_hidden_state(x: Tensor) -> Tensor:
+  """Min-max scale each (C, H, W) latent state in the batch to [0, 1]."""
+  flat = x.view(x.shape[0], -1)
+  min_val = flat.min(dim=1, keepdim=True).values.view(-1, 1, 1, 1)
+  max_val = flat.max(dim=1, keepdim=True).values.view(-1, 1, 1, 1)
+  scale = (max_val - min_val).clamp(min=1e-5)
+  return (x - min_val) / scale

@@ -6,6 +6,14 @@ from EnumClass import Colors, Direction, Flags, Objects, Point
 from .arena import Arena
 
 
+_DIRECTION_DELTAS = {
+    Direction.RIGHT: (1, 0),
+    Direction.LEFT: (-1, 0),
+    Direction.DOWN: (0, 1),
+    Direction.UP: (0, -1),
+}
+
+
 class Snake:
     """
     Docstring for Snake
@@ -20,6 +28,7 @@ class Snake:
         id: int = Objects.SNAKEPLAYER.value,
         headcolor=Colors.DARKBLUE.value,
         bodycolor=Colors.BLUE1.value,
+        initial_length: int = 1,
     ):
         self.head: Point = Point(x, y)
         self.direction: Direction = direction
@@ -27,6 +36,7 @@ class Snake:
         self.bodycolor: Tuple[int, int, int] = bodycolor
         self.body = [(self.head, self.direction)]
         self.id: int = id
+        self.initial_length: int = max(1, initial_length)
 
         # Determine Head ID based on Body ID
         if self.id == Objects.SNAKEPLAYER.value:
@@ -38,12 +48,38 @@ class Snake:
 
         if arena.updateArena(x, y, value=self.head_id):
             self.alive = True
+            self._extend_initial_body(arena)
         else:
             self.alive = False
         self.score = 0
         self.high_score = 0
         self.cutoffTail = ()
         self.lastSpawnTimer = 0
+
+    def _extend_initial_body(self, arena: Arena) -> None:
+        """Append up to ``initial_length - 1`` body segments in empty cells behind the head."""
+        dx, dy = _DIRECTION_DELTAS.get(self.direction, (1, 0))
+        candidate_offsets = [(-dx, -dy)] + [
+            offset for offset in ((0, -1), (0, 1), (-1, 0), (1, 0)) if offset not in ((-dx, -dy), (dx, dy))
+        ]
+        width = arena.getWidth()
+        height = arena.getHeight()
+        while len(self.body) < self.initial_length:
+            tail_pt, _ = self.body[-1]
+            placed = False
+            for ox, oy in candidate_offsets:
+                tx, ty = tail_pt.x + ox, tail_pt.y + oy
+                if (
+                    0 <= tx < width
+                    and 0 <= ty < height
+                    and arena.returnObjectAtValue(tx, ty) == Objects.EMPTY.value
+                ):
+                    arena.updateArena(tx, ty, value=self.id)
+                    self.body.append((Point(tx, ty), self.direction))
+                    placed = True
+                    break
+            if not placed:
+                break
 
     def reset(self, arena: Arena):
         for segment, _ in self.body:
@@ -60,6 +96,7 @@ class Snake:
         arena.updateArena(x, y, value=self.head_id)
         self.head = Point(x, y)
         self.body = [(self.head, self.direction)]
+        self._extend_initial_body(arena)
         self.alive = True
         self.score = 0
 
@@ -176,4 +213,5 @@ class Snake:
         new_snake.high_score = self.high_score
         new_snake.cutoffTail = self.cutoffTail
         new_snake.lastSpawnTimer = self.lastSpawnTimer
+        new_snake.initial_length = self.initial_length
         return new_snake

@@ -13,17 +13,22 @@ class Direction(Enum):
 class Arguments(Enum):
     C = 1.25
     num_searches = 50
-    num_iteration = 10
-    num_selfPlay_iterations = 500
-    num_epochs = 4
-    num_parallel_games = 100
-    batch_size = 128
-    temperature = 1.0
-    dirichlet_epsilon = 0.25
-    dirichlet_alpha = 0.3
+    num_iteration = 500
+    num_selfPlay_iterations = 300
+    num_epochs = 5
+    num_parallel_games = 150
+    batch_size = 256
+    temperature = 0.6
+    dirichlet_epsilon = 0.20
+    dirichlet_alpha = 0.6
     cBaseConst = 19652
     cIntialConst = 1.25
-    discount = 0.997
+    discount = 0.97
+    max_moves = 300
+    num_unroll_steps = 5
+    td_steps = 10
+    replay_buffer_size = 4500
+    num_training_batches = 300
 
 class Flags(Enum):
     EmptyGround=0
@@ -50,6 +55,9 @@ class Objects(Enum):
 class Colors(Enum):
     WHITE = (255, 255, 255)
     RED = (200,0,0)
+    BRIGHT_RED = (255, 75, 75)
+    CRIMSON = (180, 20, 20)
+    DARK_RED = (110, 0, 0)
     BLUE1 = (0, 0, 255)
     BLUE2 = (0, 100, 255)
     BLACK = (0,0,0)

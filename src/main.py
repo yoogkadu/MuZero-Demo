@@ -15,7 +15,7 @@ from controller import (
 )
 from game import TwoPlayerSnakeGame
 from model import Arena
-from model.mctsmodel import MuZero
+from model.mctsmodel import MuZero, find_latest_checkpoint
 from model.networks import (
     DynamicFunction,
     PredictionFunction,
@@ -32,6 +32,11 @@ FPS = 60
 TICK_SPEED = 10.0
 MAX_DT = 0.25
 MODEL_DIR = "checkpoints"
+# MuZero checkpoint directories (change ACTIVE_CHECKPOINT_DIR to switch directories)
+CHECKPOINT_DIR = "src/checkpoint"
+MULTICORE_CHECKPOINT_DIR = "src/checkpoint_multicore"
+PLAYABLE_CHECKPOINT_DIR = "src/playable_checkpoint"
+ACTIVE_CHECKPOINT_DIR = PLAYABLE_CHECKPOINT_DIR
 
 
 def run_single_player(
@@ -89,6 +94,8 @@ def run_single_player(
             arena.getMatrix(),
             {"Player": player.snake.score},
             {"High Score": player.snake.high_score},
+            score_colors={"Player": player.snake.bodycolor},
+            high_score_colors={"High Score": player.snake.bodycolor},
         )
 
 
@@ -133,8 +140,8 @@ def run_with_ai(
         x=5,
         y=5,
         id=Objects.SNAKEAI.value,
-        headColor=Colors.GREEN.value,
-        bodyColor=Colors.BLUE2.value,
+        headColor=Colors.BRIGHT_RED.value,
+        bodyColor=Colors.DARK_RED.value,
     )
     fruits_manager = FruitsManager(arena)
 
@@ -186,16 +193,46 @@ def run_with_ai(
             arena.getMatrix(),
             {"AI": ai_player.snake.score, "Human": human_player.snake.score},
             {"AI Best": ai_player.snake.high_score, "Human Best": human_player.snake.high_score},
+            score_colors={
+                "AI": ai_player.snake.headcolor,
+                "Human": human_player.snake.bodycolor,
+            },
+            high_score_colors={
+                "AI Best": ai_player.snake.headcolor,
+                "Human Best": human_player.snake.bodycolor,
+            },
+            gradient_snakes=[
+                (ai_player.snake, ai_player.snake.headcolor, ai_player.snake.bodycolor)
+            ],
         )
+
+
+def _reset_dead_snakes(
+    game: TwoPlayerSnakeGame,
+    pending_direction,
+):
+    """Reset any dead snake without restarting the whole game and refresh the latest frame."""
+    changed = False
+    if not game.human_snake.alive:
+        game.human_snake.reset(game.arena)
+        pending_direction = game.human_snake.direction
+        changed = True
+    if not game.ai_snake.alive:
+        game.ai_snake.reset(game.arena)
+        changed = True
+    if changed and game.observations:
+        game.observations[-1] = game.arena.getMatrix()
+    return pending_direction
 
 
 def run_with_muzero(
     width: int = ARENA_WIDTH,
     height: int = ARENA_HEIGHT,
     space_size: int = CELL_SIZE,
-    checkpoint_dir: str = "src/checkpoint",
+    checkpoint_dir: str = ACTIVE_CHECKPOINT_DIR,
     fps: int = FPS,
     tick_speed: float = TICK_SPEED,
+    num_searches: int = 30,
 ):
     """Run Human vs MuZero Snake using TwoPlayerSnakeGame, MuZero (MCTS), and View."""
     if tick_speed <= 0:
@@ -211,7 +248,23 @@ def run_with_muzero(
     )
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    rep_fn = RepresentationFunction(inputChannels=6, hiddenChannels=64, numFrames=2).to(device)
+    preferred_name = (
+        "multicore_model_latest_TwoPlayerSnakeGame.pt"
+        if "multicore" in checkpoint_dir
+        else "model_latest_TwoPlayerSnakeGame.pt"
+    )
+    model_path = find_latest_checkpoint(checkpoint_dir, preferred_name=preferred_name)
+
+    num_frames = 2
+    num_channels = 6
+    if model_path:
+        ckpt_peek = torch.load(model_path, map_location="cpu")
+        in_conv_channels = ckpt_peek["representation"]["seqFlow.0.weight"].shape[1]
+        num_channels = max(1, in_conv_channels // num_frames)
+
+    rep_fn = RepresentationFunction(
+        inputChannels=num_channels, hiddenChannels=64, numFrames=num_frames
+    ).to(device)
     dyn_fn = DynamicFunction(hiddenChannels=64, actionSize=3).to(device)
     pred_fn = PredictionFunction(hiddenChannels=64, actionSize=3).to(device)
     muzero_agent = MuZero(
@@ -222,17 +275,24 @@ def run_with_muzero(
         device=device,
     )
 
-    model_path = get_latest_model_path(checkpoint_dir)
-    if model_path:
-        print(f"Loading latest MuZero checkpoint: {model_path}")
-        muzero_agent.load_checkpoint(model_path)
+    loaded_path = muzero_agent.load_latest_checkpoint(
+        checkpoint_dir, preferred_name=preferred_name
+    )
+    if loaded_path:
+        print(f"Loading latest MuZero checkpoint: {loaded_path}")
     else:
         print(f"No checkpoint found in '{checkpoint_dir}'. MuZero will play with initial weights.")
         rep_fn.eval()
         dyn_fn.eval()
         pred_fn.eval()
 
-    game = TwoPlayerSnakeGame(width=width, height=height)
+    game = TwoPlayerSnakeGame(
+        width=width,
+        height=height,
+        num_frames=num_frames,
+        num_channels=num_channels,
+        max_moves=0,
+    )
     pending_direction = game.human_snake.direction
     human_best = 0
     ai_best = 0
@@ -253,29 +313,44 @@ def run_with_muzero(
                     pending_direction = new_dir
 
         accumulator += dt
-        while accumulator >= tick_interval:
-            accumulator -= tick_interval
+        if accumulator >= tick_interval:
+            accumulator = 0.0  # Prevent spiral-of-death back-to-back MCTS ticks
 
             # Player 0 (Human) move
-            human_action = game.direction_to_action(pending_direction)
+            human_action = game.direction_to_action(pending_direction, player=0)
             game.apply(human_action, player=0)
-
-            # Player 1 (MuZero AI) move if game is still active
-            if not game.terminal():
-                ai_action = muzero_agent.select_action(game, player=1, temperature=0.0)
-                game.apply(ai_action, player=1)
-
             human_best = max(human_best, game.human_snake.score)
-            ai_best = max(ai_best, game.ai_snake.score)
+            pending_direction = _reset_dead_snakes(game, pending_direction)
 
-            if game.terminal():
-                game = TwoPlayerSnakeGame(width=width, height=height)
-                pending_direction = game.human_snake.direction
+            # Player 1 (MuZero AI) move
+            ai_action = muzero_agent.select_action(
+                game, player=1, temperature=0.0, num_searches=num_searches
+            )
+            game.apply(ai_action, player=1)
+            ai_best = max(ai_best, game.ai_snake.score)
+            pending_direction = _reset_dead_snakes(game, pending_direction)
+
+            # Bound long-session memory while preserving even history parity
+            if len(game.history) >= 200:
+                del game.history[:-2]
+                del game.rewards[:-2]
+                del game.observations[:-4]
 
         view.run(
             game.arena.getMatrix(),
             {"AI": game.ai_snake.score, "Human": game.human_snake.score},
             {"AI Best": ai_best, "Human Best": human_best},
+            score_colors={
+                "AI": game.ai_snake.headcolor,
+                "Human": game.human_snake.bodycolor,
+            },
+            high_score_colors={
+                "AI Best": game.ai_snake.headcolor,
+                "Human Best": game.human_snake.bodycolor,
+            },
+            gradient_snakes=[
+                (game.ai_snake, game.ai_snake.headcolor, game.ai_snake.bodycolor)
+            ],
         )
 
 
@@ -287,10 +362,24 @@ if __name__ == "__main__":
         default="muzero",
         help="Game mode to launch (default: muzero)",
     )
+    parser.add_argument(
+        "--checkpoint-dir",
+        type=str,
+        default=ACTIVE_CHECKPOINT_DIR,
+        help=f"Directory containing MuZero checkpoints (default: {ACTIVE_CHECKPOINT_DIR})",
+    )
+    parser.add_argument(
+        "--searches",
+        type=int,
+        default=30,
+        help="MCTS simulations per AI move in muzero mode (default: 30)",
+    )
     args = parser.parse_args()
     if args.mode == "single":
         run_single_player()
     elif args.mode == "ai":
         run_with_ai()
     else:
-        run_with_muzero()
+        run_with_muzero(
+            checkpoint_dir=args.checkpoint_dir, num_searches=args.searches
+        )

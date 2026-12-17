@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, List, Optional, Tuple, Union
 import numpy as np
 import torch
 
-from EnumClass import Colors, Direction, Flags, Objects
+from EnumClass import Arguments, Colors, Direction, Flags, Objects
 from controller.fruits_manager import FruitsManager
 from model.arena import Arena
 from model.snake import Snake
@@ -31,6 +31,14 @@ _CLOCKWISE_DIRECTIONS = [
 ]
 
 
+class _FromArgsDefault:
+    def __repr__(self) -> str:
+        return "Arguments.max_moves"
+
+
+_FROM_ARGS = _FromArgsDefault()
+
+
 class TwoPlayerSnakeGame(Game):
     """Concrete MuZero Game implementation for two-player Snake (Human vs AI).
 
@@ -49,7 +57,7 @@ class TwoPlayerSnakeGame(Game):
         action_space_size: int = 3,
         num_frames: int = 2,
         num_channels: int = 6,
-        max_moves: Optional[int] = None,
+        max_moves: Optional[int] = _FROM_ARGS,  # type: ignore[assignment]
     ) -> None:
         self.width = width
         self.height = height
@@ -57,7 +65,12 @@ class TwoPlayerSnakeGame(Game):
         self.action_space_size = action_space_size
         self.num_frames = num_frames
         self.num_channels = num_channels
-        self.max_moves = max_moves
+        resolved_max_moves = (
+            Arguments.max_moves.value if max_moves is _FROM_ARGS else max_moves
+        )
+        self.max_moves: Optional[int] = (
+            None if resolved_max_moves == 0 else resolved_max_moves
+        )
 
         self.arena = Arena(height=height, width=width)
         self.human_snake = Snake(
@@ -68,6 +81,7 @@ class TwoPlayerSnakeGame(Game):
             id=Objects.SNAKEPLAYER.value,
             headcolor=Colors.BLUE1.value,
             bodycolor=Colors.BLUE2.value,
+            initial_length=2,
         )
         self.ai_snake = Snake(
             x=width // 3,
@@ -75,8 +89,9 @@ class TwoPlayerSnakeGame(Game):
             arena=self.arena,
             direction=Direction.RIGHT,
             id=Objects.SNAKEAI.value,
-            headcolor=Colors.GREEN.value,
-            bodycolor=Colors.DARKBLUE.value,
+            headcolor=Colors.BRIGHT_RED.value,
+            bodycolor=Colors.DARK_RED.value,
+            initial_length=2,
         )
         self.snakes ={
             Objects.SNAKEPLAYER.value: self.human_snake,
@@ -84,7 +99,7 @@ class TwoPlayerSnakeGame(Game):
         } 
         self.fruits_manager = FruitsManager(self.arena)
 
-        self.history: List[Action] = []
+        self._history: List[Action] = []
         self.rewards: List[float] = []
         self.child_visits: List[List[float]] = []
         self.root_values: List[float] = []
@@ -93,14 +108,22 @@ class TwoPlayerSnakeGame(Game):
 
     def current_snake(self) -> Snake:
         """Return the Snake instance corresponding to the current player."""
-        return self.snakes[self.to_play().id]
+        return self.human_snake if self.to_play().id == 0 else self.ai_snake
 
-    def direction_to_action(self, direction: Direction) -> Action:
-        """Convert an absolute Direction for the active snake into a relative Action.
+    def direction_to_action(
+        self,
+        direction: Direction,
+        player: Optional[Union[Player, int]] = None,
+    ) -> Action:
+        """Convert an absolute Direction for the active (or specified) snake into a relative Action.
 
         Opposite (180-degree) directions fall back to straight (Action(0)).
         """
-        snake = self.current_snake()
+        if player is None:
+            snake = self.current_snake()
+        else:
+            pid = self._resolve_player_id(player)
+            snake = self.human_snake if pid == 0 else self.ai_snake
         if direction not in _CLOCKWISE_DIRECTIONS:
             return Action(0)
         curr_idx = _CLOCKWISE_DIRECTIONS.index(snake.direction)
@@ -207,14 +230,12 @@ class TwoPlayerSnakeGame(Game):
             (self.num_channels, self.height, self.width), dtype=torch.float32
         )
         grid = torch.from_numpy(matrix)
-        encoded[0] = (grid == Objects.EMPTY.value).float()
+        encoded[0] = (grid == Objects.SNAKEAI.value).float()
         encoded[1] = (grid == Objects.BORDER.value).float()
         encoded[2] = (grid == Objects.NORMALFRUIT.value).float()
         encoded[3] = (grid == Objects.SNAKEPLAYER.value).float()
         encoded[4] = (grid == Objects.SNAKEPLAYER_HEAD.value).float()
-        encoded[5] = (
-            (grid == Objects.SNAKEAI.value) | (grid == Objects.SNAKEAI_HEAD.value)
-        ).float()
+        encoded[5] = (grid == Objects.SNAKEAI_HEAD.value).float()
         return encoded
 
     def make_image(
@@ -292,5 +313,13 @@ class TwoPlayerSnakeGame(Game):
             self.action_space_size,
             num_players=2,
         )
+    @property
+    def history(self) -> List[Action]:
+        return self._history
+
+    @history.setter
+    def history(self, value: List[Action]) -> None:
+        self._history = value
+
     def action_size(self)->int:
         return self.action_space_size

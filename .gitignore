@@ -1,6 +1,12 @@
 /garbage
 /.venv
 /old codes
+/src/checkpoint/
+/src/checkpoint_multicore/
+/src/model/muzero_multicore.py
+/tests/test_muzero_multicore.py
+/src/Resnetmodel.py
+/model_latest_TwoPlayerSnakeGame.pt
 __pycache__/
 *.py[cod]
 *.pyo

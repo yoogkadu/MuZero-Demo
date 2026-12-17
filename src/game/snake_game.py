@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, List, Optional, Tuple, Union
 import numpy as np
 import torch
 
-from EnumClass import Direction, Flags, Objects
+from EnumClass import Arguments, Direction, Flags, Objects
 from controller.fruits_manager import FruitsManager
 from model.arena import Arena
 from model.snake import Snake
@@ -22,6 +22,14 @@ _COLLISION_FLAGS = {
     Flags.HitPLAYERSNAKE2,
     Flags.HitAISNAKE,
 }
+
+
+class _FromArgsDefault:
+    def __repr__(self) -> str:
+        return "Arguments.max_moves"
+
+
+_FROM_ARGS = _FromArgsDefault()
 
 
 class SnakeGame(Game):
@@ -41,7 +49,7 @@ class SnakeGame(Game):
         action_space_size: int = 3,
         num_frames: int = 2,
         num_channels: int = 6,
-        max_moves: Optional[int] = None,
+        max_moves: Optional[int] = _FROM_ARGS,  # type: ignore[assignment]
     ) -> None:
         self.width = width
         self.height = height
@@ -49,7 +57,12 @@ class SnakeGame(Game):
         self.action_space_size = action_space_size
         self.num_frames = num_frames
         self.num_channels = num_channels
-        self.max_moves = max_moves
+        resolved_max_moves = (
+            Arguments.max_moves.value if max_moves is _FROM_ARGS else max_moves
+        )
+        self.max_moves: Optional[int] = (
+            None if resolved_max_moves == 0 else resolved_max_moves
+        )
 
         self.arena = Arena(height=height, width=width)
         self.snake = Snake(
@@ -61,7 +74,7 @@ class SnakeGame(Game):
         )
         self.fruits_manager = FruitsManager(self.arena)
 
-        self.history: List[Action] = []
+        self._history: List[Action] = []
         self.rewards: List[float] = []
         self.child_visits: List[List[float]] = []
         self.root_values: List[float] = []
@@ -209,6 +222,14 @@ class SnakeGame(Game):
 
     def action_history(self) -> ActionHistory:
         return ActionHistory(self.history, self.action_space_size)
+
+    @property
+    def history(self) -> List[Action]:
+        return self._history
+
+    @history.setter
+    def history(self, value: List[Action]) -> None:
+        self._history = value
 
     def action_size(self) -> int:
         return self.action_space_size

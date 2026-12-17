@@ -121,6 +121,11 @@ class Game(ABC):
         Returns:
             An ``ActionHistory`` object containing the sequence of actions played.
         """
+    @property
+    @abstractmethod
+    def history(self) -> List[Action]:
+        """Get the list of actions taken so far in the game."""
+
     @abstractmethod
     def action_size(self)->int:
          """Get the action_size of the game

@@ -49,7 +49,11 @@ class AiSnakeController:
 def get_latest_model_path(model_dir="checkpoints"):
     if not os.path.exists(model_dir):
         return None
-    files = glob.glob(f"{model_dir}/*.pt")
+    files = [
+        f
+        for f in glob.glob(os.path.join(model_dir, "*.pt"))
+        if not os.path.basename(f).startswith(("optimizer_", "multicore_optimizer_"))
+    ]
     if not files:
         return None
     return max(files, key=os.path.getmtime)
